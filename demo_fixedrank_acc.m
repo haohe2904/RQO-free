@@ -18,7 +18,7 @@ addpath(genpath('solvers'));
 addpath(genpath('supportingfunctions'));
 
 
-randstate = 11111432+2000033344;%4444;
+randstate = 1111;%4444;
 randn('state',double(randstate));
 rand('state',double(randstate));
 
@@ -33,6 +33,46 @@ repeat = 1;
 rdim = 10;  
 cdim = 15;
 tolKKTres = 16; % log10 scale, i.e., 1e-* tolerance
+
+%% Experiment
+options.maxOuterIter = 5000;  % ALM, LQH, LSE, ALMSSN
+options.maxiter = 2500;  % QO-free, SQP, RIPM, RIPTRM-tCG
+options.maxInnerIter = 200;  % ALM, LQH, LSE and the SQP quadratic subproblem
+options.maxtime = 600;  % seconds per solver run
+options.tolKKTres = 10^(-tolKKTres);
+options.verbosity = 3;  % 0 silent, 1 every 100, 2 every iteration, 3 by residual decade
+options.outerverbosity = options.verbosity;
+options.startingtolgradnorm = max(1e-3, 1e3*options.tolKKTres);
+options.endingtolgradnorm = 1e-16;  % ALM, LQH, LSE
+options.mineigval_correction = 1e-5;
+options.qo_gauss_newton_threshold = 1e-4;  % Exact Hessian at or below this KKT residual.
+
+% Inner iteration budgets
+options.almssn.maxCGIter = 300;
+options.almssn.maxFirstOrderIter = 300;
+options.almssn.maxNewtonIter = 10;
+
+% RIPM Newton equation
+options.KrylovIterMethod = true;
+options.KrylovMaxiter = 1000;
+options.KrylovTolrelres = 1e-9;
+
+% Global RIPM (Algorithm 5): initial centrality and line search.
+options.ripm = struct('heuristic_z_s', false, 'gamma', 0.9, ...
+    'ls_beta', 1e-4, 'ls_theta', 0.5);
+% options.ripm.checkNTequation = true;
+
+% LQH Phase I, used for setting.initialpoint = 'feasible_region'
+options.phaseI.maxOuterIter = 200;
+options.phaseI.maxInnerIter = 200;
+options.phaseI.maxtime = 40;  % seconds per feasibility solve
+options.phaseI.tolKKTres = 1e-2;
+options.phaseI.startingtolgradnorm = 1;
+options.phaseI.endingtolgradnorm = options.phaseI.tolKKTres;
+options.phaseI.outerverbosity = min(options.verbosity, 1);
+
+% options.ripm_case_file = 'ripm_case.mat';
+
 rankval =0.3*rdim;
 eqconstratio = 0.25;  % [0.5]
 maskratio = 0.25;  % [0.5]
@@ -71,17 +111,6 @@ for eqindex = eqindices'
 end
 P = initP;
 
-%________Experiment_____
-options.maxOuterIter = 100;  % for Riemannian methods
-options.maxiter = 100;  % for RSQO (RSQP), QP-free
-options.maxtime = 300;  % 600
-options.verbosity = 3;  % 1
-options.tolKKTres = 10^(-tolKKTres);
-options.startingtolgradnorm = max(1e-3, 10^(-tolKKTres + 3));
-options.endingtolgradnorm = 10^(-16); %for RALM, REPMs.
-options.outerverbosity = options.verbosity;
-options.mineigval_correction = 1e-5;  % 1e-5
-
 %________for initial point_____
 setting.initialpoint =  'feasible_region';  % other cndidates: 'eye', 'random'
 
@@ -103,7 +132,7 @@ setting.P = P;
 setting.A = A;
 
 
-result = client_fixedrank_acc(rdim, cdim, rankval, P, A, eqindices, ineqindices, options,setting);
+[result, ripm_case] = client_fixedrank_acc(rdim, cdim, rankval, P, A, eqindices, ineqindices, options,setting);
 % Performance profile
 % filename = sprintf('with_SQP_zz_RC_nnlc_%s.dat', setting.filepath);
 % dlmwrite(filename, outputdata, 'delimiter', ',', 'precision', 16, '-append');

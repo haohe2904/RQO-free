@@ -13,30 +13,68 @@ addpath(genpath('manopt'));
 addpath(genpath('solvers'));
 addpath(genpath('supportingfunctions'));
 
-tolKKTres = 7;
+% Report every target from the same trajectory; stop at the smallest.
+kktTargets = [1e-7, 1e-10];
+
+%% Experiment
+options.maxOuterIter = 5000;  % ALM, LQH, LSE, ALMSSN
+options.maxiter = 2500;  % QO-free, SQP, RIPM, RIPTRM-tCG
+options.maxInnerIter = 200;  % ALM, LQH, LSE and the SQP quadratic subproblem
+options.maxtime = 600;  % seconds per solver run
+options.rubTolerances = kktTargets;
+options.tolKKTres = min(kktTargets);
+rubResults = struct([]);
+options.verbosity = 0;  % 0 silent, 1 every 100, 2 every iteration, 3 by residual decade
+options.outerverbosity = options.verbosity;
+options.startingtolgradnorm = max(1e-3, 1e3*options.tolKKTres);
+options.endingtolgradnorm = 1e-16;  % ALM, LQH, LSE
+options.mineigval_correction = 1e-5;
+options.qo_gauss_newton_threshold = 1e-4;  % Exact Hessian at or below this KKT residual.
+
+% Inner iteration budgets
+options.almssn.maxCGIter = 300;
+options.almssn.maxFirstOrderIter = 300;
+options.almssn.maxNewtonIter = 10;
+
+% RIPM Newton equation
+options.KrylovIterMethod = true;
+options.KrylovMaxiter = 1000;
+options.KrylovTolrelres = 1e-9;
+
+% Global RIPM (Algorithm 5): initial centrality and line search.
+ripmBaseline = struct('heuristic_z_s', false, 'gamma', 0.9, ...
+    'ls_beta', 1e-4, 'ls_theta', 0.5);
+ripmWideRank8 = struct('heuristic_z_s', true, 'important', 0.3, ...
+    'desired_tau_1', 0.01, 'gamma', 0.75, 'ls_beta', 0.01, 'ls_theta', 0.6);
+% options.ripm.checkNTequation = true;
+
+% LQH Phase I, used for setting.initialpoint = 'feasible_region'
+options.phaseI.maxOuterIter = 200;
+options.phaseI.maxInnerIter = 200;
+options.phaseI.maxtime = 40;  % seconds per feasibility solve
+options.phaseI.tolKKTres = 1e-2;
+options.phaseI.startingtolgradnorm = 1;
+options.phaseI.endingtolgradnorm = options.phaseI.tolKKTres;
+options.phaseI.outerverbosity = min(options.verbosity, 1);
 
 for rdim = [10, 20]
     for cdim = [rdim 2*rdim]
         for rankval = [0.3*rdim, 0.4*rdim]
+            options.ripm = ripmBaseline;
+            if rdim == 20 && cdim == 40 && rankval == 8
+                options.ripm = ripmWideRank8;
+            end
             eqconstratio = 0.25;  % [0.5]
             maskratio = 0.25;  % [0.5]
             %_______Set up data______
             repeat = 20;
-            QPfree = zeros(1,repeat); QPfree_time = zeros(1,repeat);
-            SQP = zeros(1,repeat); SQP_time = zeros(1,repeat);
-            ALM = zeros(1,repeat); ALM_time = zeros(1,repeat);
-            LQH = zeros(1,repeat); LQH_time = zeros(1,repeat);
-            LSE = zeros(1,repeat); LSE_time = zeros(1,repeat);
-            
+            firstTime = [];
             for i = 1:repeat
                 
-                randstate = 11111*i+10000;%
+                randstate = 88*i+100;%
                 randn('state',double(randstate));
                 rand('state',double(randstate));
 
-%                  randstate = 1111111*i+10000;%尝试跑
-%                  randn('state',double(randstate));
-%                  rand('state',double(randstate));
                 %______Set Object matrix_____
                 % Generate a random mxn matrix A of rank k
                 while true
@@ -70,17 +108,6 @@ for rdim = [10, 20]
                 end
                 P = initP;
                 
-                %________Experiment_____
-                options.maxOuterIter = 5000;  % for Riemannian methods
-                options.maxiter = 2000;  % for RSQO (RSQP), QP-free
-                options.maxtime = 600;  % 600
-                options.verbosity = 0;  % 1
-                options.tolKKTres = 10^(-tolKKTres);%5*
-                options.startingtolgradnorm = max(1e-3, 10^(-tolKKTres + 3));
-                options.endingtolgradnorm = 10^(-16); %for RALM, REPMs.
-                options.outerverbosity = options.verbosity;
-                options.mineigval_correction = 1e-5;  % 1e-5
-                
                 %________for initial point_____
                 setting.initialpoint =  'feasible_region';  % other cndidates: 'eye', 'random'
                 
@@ -90,7 +117,7 @@ for rdim = [10, 20]
                 setting.col_dim = cdim;
                 setting.rank = rankval;
                 setting.mineigval_correction = options.mineigval_correction;
-                setting.tolKKTres =  tolKKTres;
+                setting.tolKKTres = -log10(options.tolKKTres);
                 setting.maxOuterIter = options.maxOuterIter;
                 setting.maxtime = options.maxtime;
                 setting.verbosity = options.verbosity;
@@ -104,24 +131,18 @@ for rdim = [10, 20]
                 
                 result = client_fixedrank_rub(rdim, cdim, rankval, P, A, eqindices, ineqindices, options, setting);
                 
-                %% experimental results
-                QPfree(i) = result.QPfree; QPfree_time(i) = result.QPfree_time;
-                SQP(i) = result.SQP; SQP_time(i) = result.SQP_time;
-                ALM(i) = result.ALM; ALM_time(i) = result.ALM_time;
-                LQH(i) = result.LQH; LQH_time(i) = result.LQH_time;
-                LSE(i) = result.LSE; LSE_time(i) = result.LSE_time;
+                if i == 1
+                    firstTime = nan(numel(result.methods),numel(kktTargets),repeat);
+                end
+                firstTime(:,:,i) = result.firstTime;
             end
-            
-            %% Print results
-            fprintf('rdim: %d, cdim: %d, rank: %d \n', rdim, cdim, rankval);
-            fprintf('Method: %s, Num_success: %d, Rate_success: %f, Ave_time: %f \n', 'QP_free', sum(QPfree), sum(QPfree)/repeat, sum(QPfree_time)/sum(QPfree));
-            fprintf('Method: %s, Num_success: %d, Rate_success: %f, Ave_time: %f \n', 'SQP', sum(SQP), sum(SQP)/repeat, sum(SQP_time)/sum(SQP));
-            fprintf('Method: %s, Num_success: %d, Rate_success: %f, Ave_time: %f \n', 'ALM', sum(ALM), sum(ALM)/repeat, sum(ALM_time)/sum(ALM));
-            fprintf('Method: %s, Num_success: %d, Rate_success: %f, Ave_time: %f \n', 'LQH', sum(LQH), sum(LQH)/repeat, sum(LQH_time)/sum(LQH));
-            fprintf('Method: %s, Num_success: %d, Rate_success: %f, Ave_time: %f \n', 'LSE', sum(LSE), sum(LSE)/repeat, sum(LSE_time)/sum(LSE));
-            fprintf('***************************************************************************\n');
-            fprintf('***************************************************************************\n');
+            label = sprintf('rdim: %d, cdim: %d, rank: %d',rdim,cdim,rankval);
+            currentSummary = rub_summary(label,result.methods,kktTargets,firstTime);
+            if isempty(rubResults)
+                rubResults = currentSummary;
+            else
+                rubResults(end+1) = currentSummary;
+            end
         end
     end
-end 
-
+end
